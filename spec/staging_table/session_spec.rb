@@ -3,6 +3,111 @@
 require "spec_helper"
 
 RSpec.describe StagingTable::Session do
+  describe "#staging_table_name" do
+    let(:limit) { 63 }
+    let(:connection) { instance_double(ActiveRecord::ConnectionAdapters::AbstractAdapter, max_identifier_length: limit) }
+    let(:table_name) { "users" }
+    let(:source_model) { double("source model", table_name: table_name, connection: connection) }
+    let(:session) { described_class.new(source_model) }
+    let(:random) { "0123456789abcdef" }
+
+    before do
+      allow(SecureRandom).to receive(:hex).with(8).and_return(random)
+    end
+
+    def generated_name
+      session.send(:staging_table_name)
+    end
+
+    it "preserves the existing format for short names" do
+      expect(generated_name).to eq("staging_users_#{random}")
+    end
+
+    it "preserves names exactly at the limit" do
+      allow(source_model).to receive(:table_name).and_return("a" * 38)
+      expect(generated_name).to eq("staging_#{"a" * 38}_#{random}")
+      expect(generated_name.bytesize).to eq(limit)
+    end
+
+    context "with a long source table name" do
+      let(:table_name) { "a" * 50 }
+
+      it "keeps a readable prefix and the complete random suffix within the limit" do
+        expect(generated_name.bytesize).to be <= limit
+        expect(generated_name).to match(/\Astaging_a+_[0-9a-f]{8}_#{random}\z/)
+      end
+
+      it "distinguishes source names with the same truncated prefix" do
+        first_name = generated_name
+        allow(source_model).to receive(:table_name).and_return("a" * 49 + "b")
+        other_name = described_class.new(source_model).send(:staging_table_name)
+        expect(other_name).not_to eq(first_name)
+      end
+
+      it "retains differences at the end of the random suffix" do
+        allow(SecureRandom).to receive(:hex).with(8).and_return("0" * 16, "0" * 15 + "1")
+        first_name = generated_name
+        other_name = described_class.new(source_model).send(:staging_table_name)
+        expect(first_name).to end_with("0" * 16)
+        expect(other_name).to end_with("0" * 15 + "1")
+        expect(other_name).not_to eq(first_name)
+      end
+
+      it "reuses the same name throughout the session" do
+        expect(SecureRandom).to receive(:hex).with(8).once.and_return(random)
+        expect(generated_name).to eq(generated_name)
+      end
+    end
+
+    it "shortens a name one byte over the limit" do
+      allow(source_model).to receive(:table_name).and_return("a" * 39)
+      expect(generated_name.bytesize).to be <= limit
+      expect(generated_name).to end_with("_#{random}")
+    end
+
+    context "with multibyte characters" do
+      # Each Unicode character occupies three bytes in UTF-8.
+      let(:multibyte_name) { "\u9867\u5ba2" }
+      let(:table_name) { multibyte_name * 8 }
+
+      it "fits the byte limit without splitting a character" do
+        expect(generated_name.bytesize).to be <= limit
+        expect(generated_name).to start_with("staging_#{multibyte_name}")
+        expect(generated_name).to end_with("_#{random}")
+        expect(generated_name).to be_valid_encoding
+      end
+    end
+
+    context "with a different adapter limit" do
+      let(:limit) { 64 }
+      let(:table_name) { "a" * 40 }
+
+      it "uses the connection's limit" do
+        expect(generated_name.bytesize).to eq(limit)
+        expect(generated_name).to end_with("_#{random}")
+      end
+    end
+
+    context "when only the compact fallback fits" do
+      let(:limit) { 33 }
+      let(:table_name) { "a" * 50 }
+
+      it "omits the readable portion" do
+        expect(generated_name).to match(/\Astaging_[0-9a-f]{8}_#{random}\z/)
+        expect(generated_name.bytesize).to eq(limit)
+      end
+    end
+
+    context "when even the compact fallback cannot fit" do
+      let(:limit) { 30 }
+      let(:table_name) { "a" * 50 }
+
+      it "raises a clear error" do
+        expect { generated_name }.to raise_error(StagingTable::TableError, /30/)
+      end
+    end
+  end
+
   shared_examples "session" do
     let(:session) { described_class.new(TestUser) }
 
@@ -216,6 +321,38 @@ RSpec.describe StagingTable::Session do
 
   context "with PostgreSQL", :postgresql do
     include_examples "session"
+
+    context "with a 50-character source table name" do
+      let(:connection) { ActiveRecord::Base.connection }
+      let(:table_name) { "issue18_" + "a" * 42 }
+      let(:source_model) { Class.new(ActiveRecord::Base) }
+      let(:sessions) { Array.new(2) { described_class.new(source_model) } }
+
+      before do
+        connection.create_table(table_name) { |table| table.string :name }
+        source_model.table_name = table_name
+        stub_const("LongTableNameRecord", source_model)
+
+        # These suffixes would become identical if PostgreSQL truncated the names.
+        allow(SecureRandom).to receive(:hex).with(8).and_return("0" * 16, "0" * 15 + "1")
+      end
+
+      after do
+        sessions.each(&:drop_table)
+        connection.drop_table(table_name, if_exists: true)
+      end
+
+      it "creates distinct staging tables within the identifier limit" do
+        sessions.each(&:create_table)
+
+        names = sessions.map { |session| session.staging_model.table_name }
+        expect(names.uniq.size).to eq(2)
+        names.each do |name|
+          expect(name.bytesize).to be <= connection.max_identifier_length
+          expect(connection.table_exists?(name)).to be true
+        end
+      end
+    end
 
     describe "with options" do
       it "respects excluded_columns option" do
