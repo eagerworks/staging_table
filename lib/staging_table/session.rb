@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "securerandom"
+require "digest/sha1"
 
 module StagingTable
   class Session
@@ -164,7 +165,32 @@ module StagingTable
     end
 
     def staging_table_name
-      @staging_table_name ||= "staging_#{source_model.table_name}_#{SecureRandom.hex(8)}"
+      @staging_table_name ||= begin
+        source_name = source_model.table_name
+        random = SecureRandom.hex(8)
+        name = "staging_#{source_name}_#{random}"
+        limit = source_model.connection.max_identifier_length
+
+        if name.bytesize > limit
+          suffix = "#{Digest::SHA1.hexdigest(source_name)[0, 8]}_#{random}"
+          name = "staging_#{suffix}"
+          if name.bytesize > limit
+            raise TableError, "Cannot generate a staging table name within the adapter's #{limit}-byte limit while preserving the hash and random suffix."
+          end
+
+          # Truncate by bytes without splitting multibyte characters.
+          budget = limit - name.bytesize - 1
+          readable_name = +""
+          source_name.each_char do |character|
+            break if readable_name.bytesize + character.bytesize > budget
+
+            readable_name << character
+          end
+          name = "staging_#{readable_name}_#{suffix}" unless readable_name.empty?
+        end
+
+        name
+      end
     end
 
     def ensure_table_created!
