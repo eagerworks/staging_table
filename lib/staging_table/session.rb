@@ -35,7 +35,12 @@ module StagingTable
 
       Instrumentation.instrument(:create_table, payload) do
         adapter.create_table(staging_table_name, source_model.table_name, options)
-        @staging_model = ModelFactory.build(source_model, staging_table_name, excluded_columns: options[:excluded_columns] || [])
+        @staging_model = ModelFactory.build(
+          source_model,
+          staging_table_name,
+          excluded_columns: options[:excluded_columns] || [],
+          include_soft_deleted: !!options[:include_soft_deleted]
+        )
         @table_created = true
       end
     end
@@ -86,6 +91,7 @@ module StagingTable
       # TODO: Implement direct INSERT INTO SELECT for query-based insertion
       # For now, we'll iterate, but this should be optimized
       all_records = []
+      query_relation = prepare_query_relation(relation)
 
       payload = {
         source_model: source_model,
@@ -95,7 +101,7 @@ module StagingTable
       }
 
       Instrumentation.instrument(:insert, payload) do |instrumentation_payload|
-        relation.find_in_batches(batch_size: options[:batch_size] || 1000) do |batch|
+        query_relation.find_in_batches(batch_size: options[:batch_size] || 1000) do |batch|
           records = batch.map(&:attributes)
           all_records.concat(records)
           BulkInserter.new(staging_model, batch_size: options[:batch_size] || 1000, insert_on_conflict: options[:insert_on_conflict]).insert(records)
@@ -181,6 +187,16 @@ module StagingTable
       return record unless record.is_a?(ActiveRecord::Base)
 
       record.attributes_for_database
+    end
+
+    def prepare_query_relation(relation)
+      return relation unless options[:include_soft_deleted]
+      return relation unless relation.is_a?(ActiveRecord::Relation) && relation.klass <= source_model
+
+      soft_delete_col = ModelFactory.soft_delete_column(source_model)
+      return relation unless soft_delete_col
+
+      relation.unscope(where: soft_delete_col)
     end
   end
 end
