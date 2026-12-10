@@ -1,6 +1,9 @@
 module StagingTable
   class ModelFactory
     # Build a dynamic staging model class based on the source model
-    def self.build: (singleton(ActiveRecord::Base) source_model, String table_name, ?excluded_columns: Array[Symbol | String]) -> singleton(ActiveRecord::Base)
+    def self.build: (singleton(ActiveRecord::Base) source_model, String table_name, ?excluded_columns: Array[Symbol | String], ?include_soft_deleted: bool) -> singleton(ActiveRecord::Base)
+
+    # Identify the configured soft-delete column for Paranoia or Discard models
+    def self.soft_delete_column: (singleton(ActiveRecord::Base) source_model) -> Symbol?
   end
 end

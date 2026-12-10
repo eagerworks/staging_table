@@ -44,6 +44,8 @@ module StagingTable
     #   :update - Hash of column => strategy pairs. Strategies: :greatest, :least, :new,
     #     :existing, :sum, :coalesce, or a raw SQL string.
     #   Example: { target: [:external_id], update: { priority: :greatest, score: :least } }
+    # @option options [Boolean] :include_soft_deleted Include soft-deleted rows for Paranoia
+    #   or Discard models when staging and importing via insert_from_query (default: false)
     # @option options [Proc] :before_insert Called before inserting into staging
     # @option options [Proc] :after_insert Called after inserting into staging
     # @option options [Proc] :before_transfer Called before transferring to target

@@ -98,6 +98,31 @@ StagingTable.stage(User) do |staging|
 end
 ```
 
+### 🗑️ Including Soft-Deleted Rows (Paranoia & Discard)
+
+Models using [Paranoia](https://github.com/rubysherpas/paranoia) (or [Discard](https://github.com/jhawthorn/discard) with a kept-only `default_scope`) hide soft-deleted records by default when staging or querying. Pass `include_soft_deleted: true` to opt in to staging and querying soft-deleted rows while preserving tenant filters and other conditions:
+
+```ruby
+# User has a soft-delete default scope (e.g., acts_as_paranoid or default_scope -> { kept })
+StagingTable.stage(User,
+  include_soft_deleted: true,
+  transfer_strategy: :upsert,
+  conflict_target: [:id],
+  conflict_action: :update
+) do |staging|
+  # Imports both live and soft-deleted rows without mutating User or the caller's relation
+  staging.insert_from_query(User.all)
+
+  # Soft-deleted rows are visible inside staging
+  puts "Total staged (including soft-deleted): #{staging.count}"
+end
+```
+
+- **Column detection:** StagingTable detects the soft-delete column via Paranoia's `paranoia_column` or Discard's `discard_column` configuration. Both gems remain optional at runtime.
+- **Targeted unscope:** Enabling `include_soft_deleted: true` applies `unscope(where: column)` on the staging subclass and on a source-model relation passed to `insert_from_query`. This removes a condition on the configured soft-delete column even if the caller supplied that condition explicitly (such as `User.where(deleted_at: nil)` or `User.kept`), while preserving tenant filters and other predicates.
+- **Discard without a default scope:** Discard users who have no kept-only `default_scope` already see discarded rows in both queries and staging without enabling this option.
+- **Transfer path:** Both `deleted_at` and `discarded_at` timestamp columns use the ordinary transfer path, so staged timestamps and `NULL` values are transferred or upserted like any other column.
+
 ### ⚔️ Handling Duplicates (Upsert)
 
 Don't let duplicates crash your party. Configure the transfer strategy to handle conflicts gracefully.

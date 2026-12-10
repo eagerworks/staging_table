@@ -8,6 +8,8 @@ group :development, :test do
   gem "sqlite3"
   gem "pg"
   gem "mysql2"
+  gem "paranoia"
+  gem "discard"
   gem "ruby-lsp"
   gem "ruby-lsp-rspec"
   gem "standard"
