@@ -98,6 +98,19 @@ StagingTable.stage(User) do |staging|
 end
 ```
 
+### Supported attribute types
+
+When you pass ActiveRecord instances or a relation to `insert`, StagingTable calls `attributes_for_database` on each record. Rails converts each attribute to its database representation before staging. The transfer copies those values unchanged.
+
+| Attribute type | PostgreSQL | MySQL | SQLite |
+| --- | --- | --- | --- |
+| Encrypted attributes (`encrypts`, Rails 7+) | ✅ | ✅ | ✅ |
+| JSON serialization (`serialize`) | ✅ | ✅ | ✅ |
+| Custom attribute types (`attribute`) | ✅ | ✅ | ✅ |
+| ActiveRecord enums (`enum`) | ✅ | ✅ | ✅ |
+
+Plain hashes bypass model-level serialization and encryption. Supply database-ready values such as JSON strings and enum integers. **Never pass plaintext for an encrypted attribute in a hash.** Use an ActiveRecord instance to let Rails encrypt the value before staging.
+
 ### ⚔️ Handling Duplicates (Upsert)
 
 Don't let duplicates crash your party. Configure the transfer strategy to handle conflicts gracefully.
