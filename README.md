@@ -235,6 +235,29 @@ StagingTable.stage(User,
 end
 ```
 
+Use `around_insert` or `around_transfer` to time an operation. Each wrapper receives
+the session and a block. For example, with a timer that returns the block's result:
+
+```ruby
+result = StagingTable.stage(User,
+  around_transfer: ->(session, &operation) {
+    Timer.time("transfer") { operation.call }
+  }
+) { |session| session.insert(rows) }
+```
+
+The before callback runs first. The wrapper then calls the instrumented operation
+and returns its result. The after callback runs once when the wrapper succeeds.
+Let exceptions propagate unless you deliberately handle them. For both `insert`
+and `insert_from_query`, one wrapper call covers all batches.
+
+StagingTable has no built-in deadlock retry. Since `around_transfer` wraps strategy
+execution, you can catch a deadlock there and call `operation.call` again. Each
+attempt emits its own notification without repeating the before callback. Any
+retry inside a strategy would stay inside the same wrapper call. Only retry
+partially completed writes if a transaction rolls them back or the writes are
+idempotent.
+
 ### 📡 Instrumentation (ActiveSupport::Notifications)
 
 Monitor and debug your imports in production with built-in instrumentation:

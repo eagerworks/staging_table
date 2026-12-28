@@ -8,10 +8,12 @@ module StagingTable
 
     # Supported callback options:
     #   - before_insert: ->(session) { ... }
+    #   - around_insert: ->(session, &operation) { operation.call }
     #   - after_insert: ->(session, records) { ... }
     #   - before_transfer: ->(session) { ... }
+    #   - around_transfer: ->(session, &operation) { operation.call }
     #   - after_transfer: ->(session, result) { ... }
-    CALLBACK_OPTIONS = %i[before_insert after_insert before_transfer after_transfer].freeze
+    CALLBACK_OPTIONS = %i[before_insert around_insert after_insert before_transfer around_transfer after_transfer].freeze
 
     def initialize(source_model, **options)
       @source_model = source_model
@@ -71,8 +73,10 @@ module StagingTable
         batch_size: options[:batch_size] || 1000
       }
 
-      Instrumentation.instrument(:insert, payload) do
-        BulkInserter.new(staging_model, batch_size: options[:batch_size] || 1000, insert_on_conflict: options[:insert_on_conflict]).insert(normalized_records)
+      run_around_callback(:around_insert) do
+        Instrumentation.instrument(:insert, payload.dup) do
+          BulkInserter.new(staging_model, batch_size: options[:batch_size] || 1000, insert_on_conflict: options[:insert_on_conflict]).insert(normalized_records)
+        end
       end
 
       run_callback(:after_insert, self, normalized_records)
@@ -85,8 +89,6 @@ module StagingTable
 
       # TODO: Implement direct INSERT INTO SELECT for query-based insertion
       # For now, we'll iterate, but this should be optimized
-      all_records = []
-
       payload = {
         source_model: source_model,
         source_table: source_model.table_name,
@@ -94,13 +96,18 @@ module StagingTable
         batch_size: options[:batch_size] || 1000
       }
 
-      Instrumentation.instrument(:insert, payload) do |instrumentation_payload|
-        relation.find_in_batches(batch_size: options[:batch_size] || 1000) do |batch|
-          records = batch.map(&:attributes)
-          all_records.concat(records)
-          BulkInserter.new(staging_model, batch_size: options[:batch_size] || 1000, insert_on_conflict: options[:insert_on_conflict]).insert(records)
+      all_records = []
+      run_around_callback(:around_insert) do
+        Instrumentation.instrument(:insert, payload.dup) do |instrumentation_payload|
+          inserted = []
+          relation.find_in_batches(batch_size: options[:batch_size] || 1000) do |batch|
+            records = batch.map(&:attributes)
+            inserted.concat(records)
+            BulkInserter.new(staging_model, batch_size: options[:batch_size] || 1000, insert_on_conflict: options[:insert_on_conflict]).insert(records)
+          end
+          instrumentation_payload[:record_count] = inserted.size
+          all_records = inserted
         end
-        instrumentation_payload[:record_count] = all_records.size
       end
 
       run_callback(:after_insert, self, all_records)
@@ -126,10 +133,12 @@ module StagingTable
         staged_count: staging_model.count
       }
 
-      result = Instrumentation.instrument(:transfer, payload) do |instrumentation_payload|
-        transfer_result = strategy_class.new(source_model, staging_model, options).transfer
-        instrumentation_payload[:result] = transfer_result
-        transfer_result
+      result = run_around_callback(:around_transfer) do
+        Instrumentation.instrument(:transfer, payload.dup) do |instrumentation_payload|
+          transfer_result = strategy_class.new(source_model, staging_model, options).transfer
+          instrumentation_payload[:result] = transfer_result
+          transfer_result
+        end
       end
 
       run_callback(:after_transfer, self, result)
@@ -157,6 +166,11 @@ module StagingTable
       return unless callback
 
       callback.call(*args)
+    end
+
+    def run_around_callback(name, &operation)
+      callback = @callbacks[name]
+      callback ? callback.call(self, &operation) : operation.call
     end
 
     def adapter

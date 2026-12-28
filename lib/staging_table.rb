@@ -45,8 +45,10 @@ module StagingTable
     #     :existing, :sum, :coalesce, or a raw SQL string.
     #   Example: { target: [:external_id], update: { priority: :greatest, score: :least } }
     # @option options [Proc] :before_insert Called before inserting into staging
+    # @option options [Proc] :around_insert Receives the session and a block that inserts all batches
     # @option options [Proc] :after_insert Called after inserting into staging
     # @option options [Proc] :before_transfer Called before transferring to target
+    # @option options [Proc] :around_transfer Receives the session and a block that returns the TransferResult
     # @option options [Proc] :after_transfer Called after transferring to target
     #
     # @yield [session] Block for staging operations
