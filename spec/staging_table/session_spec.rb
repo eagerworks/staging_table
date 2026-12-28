@@ -136,6 +136,132 @@ RSpec.describe StagingTable::Session do
       end
     end
 
+    describe "around callbacks" do
+      let(:callbacks) { {} }
+      let(:session) { described_class.new(TestUser, batch_size: 1, **callbacks) }
+      let(:events) { [] }
+      let(:rows) { [{name: "John", email: "john@example.com"}] }
+
+      it "wraps insertion between before and after callbacks" do
+        callbacks[:before_insert] = ->(_) { events << :before }
+        callbacks[:around_insert] = lambda do |current, &operation|
+          expect(current).to equal(session)
+          events << current.count
+          operation.call.tap { events << current.count }
+        end
+        callbacks[:after_insert] = lambda do |_, records|
+          events << :after
+          records
+        end
+        session.create_table
+
+        expect(session.insert(rows)).to eq(rows)
+        expect(events).to eq([:before, 0, 1, :after])
+      end
+
+      it "wraps all query batches once and reports only the successful attempt" do
+        TestUser.create!(rows + [{name: "Jane", email: "jane@example.com"}])
+        callbacks[:around_insert] = lambda do |_, &operation|
+          events << :around
+          begin
+            operation.call
+          rescue ActiveRecord::Deadlocked
+            operation.call
+          end
+          :logged
+        end
+        callbacks[:after_insert] = ->(_, records) { events << records.map { |record| record["name"] } }
+        session.create_table
+        failing = instance_double(StagingTable::BulkInserter)
+        expect(failing).to receive(:insert).and_raise(ActiveRecord::Deadlocked)
+        inserter = StagingTable::BulkInserter.new(session.staging_model, batch_size: 1)
+        expect(StagingTable::BulkInserter).to receive(:new).exactly(3).times.and_return(failing, inserter, inserter)
+
+        session.insert_from_query(TestUser.all)
+
+        expect(events).to eq([:around, %w[John Jane]])
+        expect(session.count).to eq(2)
+      end
+
+      it "reports no records when the wrapper skips query insertion" do
+        TestUser.create!(rows)
+        callbacks[:around_insert] = ->(_) { :skipped }
+        callbacks[:after_insert] = ->(_, records) { events << records }
+        session.create_table
+
+        session.insert_from_query(TestUser.all)
+
+        expect(events).to eq([[]])
+        expect(session.count).to eq(0)
+      end
+
+      it "passes the same transfer result through the wrapper and after callback" do
+        wrapped = received = nil
+        callbacks[:around_transfer] = lambda do |current, &operation|
+          expect(current).to equal(session)
+          wrapped = operation.call
+        end
+        callbacks[:after_transfer] = ->(_, result) { received = result }
+        session.create_table
+        session.insert(rows)
+
+        result = session.transfer
+
+        expect(result).to be_a(StagingTable::TransferResult)
+        expect(result).to equal(wrapped)
+        expect(received).to equal(result)
+      end
+
+      {insert: StagingTable::BulkInserter, transfer: StagingTable::TransferStrategies::Insert}.each do |action, klass|
+        it "runs cleanup and skips after_#{action} when #{action} fails" do
+          callbacks[:"around_#{action}"] = lambda do |_, &operation|
+            operation.call
+          ensure
+            events << :cleanup
+          end
+          callbacks[:"after_#{action}"] = ->(_, _) { events << :after }
+          session.create_table
+          error = RuntimeError.new("operation failed")
+          worker = instance_double(klass)
+          allow(klass).to receive(:new).and_return(worker)
+          allow(worker).to receive(action).and_raise(error)
+
+          expect { (action == :insert) ? session.insert(rows) : session.transfer }
+            .to raise_error(RuntimeError) { |raised| expect(raised).to equal(error) }
+          expect(events).to eq([:cleanup])
+        end
+      end
+
+      it "allows retrying a deadlock without repeating transfer callbacks" do
+        callbacks[:before_transfer] = ->(_) { events << :before }
+        callbacks[:around_transfer] = lambda do |_, &operation|
+          operation.call
+        rescue ActiveRecord::Deadlocked
+          operation.call
+        end
+        callbacks[:after_transfer] = ->(_, result) { events << result }
+        session.create_table
+        result = StagingTable::TransferResult.new(inserted: 1)
+        strategy = instance_double(StagingTable::TransferStrategies::Insert)
+        allow(StagingTable::TransferStrategies::Insert).to receive(:new).and_return(strategy)
+        expect(strategy).to receive(:transfer).twice.and_invoke(-> { raise ActiveRecord::Deadlocked }, -> { result })
+
+        expect(session.transfer).to equal(result)
+        expect(events).to eq([:before, result])
+      end
+
+      it "excludes wrappers from session options" do
+        callbacks[:around_insert] = callbacks[:around_transfer] = ->(_, &operation) { operation.call }
+        expect(session.options.keys).not_to include(:around_insert, :around_transfer)
+      end
+
+      it "preserves insertion and transfer returns without wrappers" do
+        session.create_table
+        expect(session.insert(rows)).to be_nil
+        expect(session.transfer.inserted).to eq(1)
+      end
+    end
+
     describe "callbacks" do
       it "calls before_insert callback" do
         callback_called = false
